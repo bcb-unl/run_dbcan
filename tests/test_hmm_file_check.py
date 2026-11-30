@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from dbcan.annotation.pyhmmer_search import PyHMMERProcessor
-from dbcan.utils.hmm_file_check import hmm_header_problem
+from dbcan.utils.hmm_file_check import hmm_header_problem, pressed_files_older_than, pressed_files_problem
 
 
 @pytest.mark.parametrize(
@@ -58,3 +58,47 @@ def test_count_profiles_reports_truncated_file(tmp_path):
     )
     with pytest.raises(ValueError, match="may be truncated"):
         _processor_for(hmm)._count_hmm_profiles()
+
+
+def _write_pressed(hmm: Path, sizes=(10, 0, 10, 10)):
+    for suffix, size in zip((".h3m", ".h3i", ".h3f", ".h3p"), sizes):
+        Path(str(hmm) + suffix).write_bytes(b"x" * size)
+
+
+def test_incomplete_hmmpress_files_are_reported_before_hmmer(tmp_path):
+    # e.g. dbCAN-sub.hmm.h3i of 0 bytes left by a failed hmmpress: HMMER reads the pressed files and
+    # fails with "format not recognized by HMMER" although dbCAN-sub.hmm itself is fine
+    hmm = tmp_path / "dbCAN-sub.hmm"
+    hmm.write_bytes(b"HMMER3/f [3.3.2 | Nov 2020]\n")
+    _write_pressed(hmm)
+    with pytest.raises(ValueError) as exc_info:
+        _processor_for(hmm)._count_hmm_profiles()
+    msg = str(exc_info.value)
+    assert "incomplete set of hmmpress files" in msg and "empty: dbCAN-sub.hmm.h3i" in msg
+    assert "dbCAN-sub.hmm.h3m dbCAN-sub.hmm.h3i dbCAN-sub.hmm.h3f dbCAN-sub.hmm.h3p" in msg
+
+
+def test_missing_hmmpress_file_is_reported(tmp_path):
+    hmm = tmp_path / "dbCAN.hmm"
+    hmm.write_bytes(b"HMMER3/f\n")
+    Path(str(hmm) + ".h3m").write_bytes(b"x")
+    assert "missing: dbCAN.hmm.h3i, dbCAN.hmm.h3f, dbCAN.hmm.h3p" in pressed_files_problem(hmm)
+
+
+def test_no_or_complete_hmmpress_files_are_fine(tmp_path):
+    hmm = tmp_path / "dbCAN.hmm"
+    hmm.write_bytes(b"HMMER3/f\n")
+    assert pressed_files_problem(hmm) is None
+    _write_pressed(hmm, sizes=(1, 1, 1, 1))
+    assert pressed_files_problem(hmm) is None
+
+
+def test_pressed_files_older_than_text_are_detected(tmp_path):
+    import os
+
+    hmm = tmp_path / "dbCAN.hmm"
+    hmm.write_bytes(b"HMMER3/f\n")
+    _write_pressed(hmm, sizes=(1, 1, 1, 1))
+    assert not pressed_files_older_than(hmm)
+    os.utime(hmm, (hmm.stat().st_atime, hmm.stat().st_mtime + 100))  # the text file replaced later (new version)
+    assert pressed_files_older_than(hmm)

@@ -24,7 +24,12 @@ from dbcan.configs.family_cutoff import (
 from dbcan.process.process_utils import process_results
 from dbcan.process.process_dbcan_sub import DBCANSUBProcessor
 from dbcan.utils.memory_monitor import MemoryMonitor, get_memory_monitor
-from dbcan.utils.hmm_file_check import bad_hmm_file_message, hmm_header_problem
+from dbcan.utils.hmm_file_check import (
+    bad_hmm_file_message,
+    hmm_header_problem,
+    pressed_files_older_than,
+    pressed_files_problem,
+)
 import dbcan.constants.pyhmmer_search_constants as P
 
 logger = logging.getLogger(__name__)
@@ -126,6 +131,16 @@ class PyHMMERProcessor(ABC):
     def _count_hmm_profiles(self) -> int:
         """Count HMM profiles once so batched and unbatched searches use the same Z."""
         if self._hmm_profile_count is None:
+            pressed_problem = pressed_files_problem(self.hmm_file)
+            if pressed_problem is not None:
+                raise ValueError(pressed_problem)
+            if pressed_files_older_than(self.hmm_file):
+                logger.warning(
+                    "%s has hmmpress files (.h3m/.h3i/.h3f/.h3p) that are older than the file itself; HMMER "
+                    "searches the pressed files, i.e. the previous version of the database. Delete them (run_dbcan "
+                    "does not need them) or run 'hmmpress -f %s'.",
+                    self.hmm_file, self.hmm_file,
+                )
             try:
                 with pyhmmer.plan7.HMMFile(str(self.hmm_file)) as hmm_file_handle:
                     self._hmm_profile_count = sum(1 for _ in hmm_file_handle)

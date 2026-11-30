@@ -151,6 +151,12 @@ Unreleased
    cause and the ``run_dbcan database`` command, instead of pyhmmer's bare ``format not recognized by HMMER``; the
    final error of the dbCAN-sub step includes this cause. ``run_dbcan database`` refuses a downloaded ``.hmm`` that
    does not start with ``HMMER`` (the file is reported as failed and an existing copy is kept).
+#. ``hmmpress`` files next to an HMM database (``.h3m/.h3i/.h3f/.h3p``): HMMER reads them instead of the text file.
+   An incomplete set (e.g. a 0-byte ``dbCAN-sub.hmm.h3i`` left by a failed ``hmmpress`` of the 5 GB dbCAN-sub file,
+   which gave ``format not recognized by HMMER``) now stops the step with a message that names the files to delete;
+   a complete set older than the text file (pressed from the previous database, e.g. after replacing ``dbCAN.hmm``
+   V14 with V15) is logged as a warning, because HMMER would search the old pressed profiles. run_dbcan does not
+   need pressed files.
 
 .. rubric:: Known issues / to test
 
