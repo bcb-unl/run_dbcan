@@ -24,6 +24,7 @@ from dbcan.configs.family_cutoff import (
 from dbcan.process.process_utils import process_results
 from dbcan.process.process_dbcan_sub import DBCANSUBProcessor
 from dbcan.utils.memory_monitor import MemoryMonitor, get_memory_monitor
+from dbcan.utils.hmm_file_check import bad_hmm_file_message, hmm_header_problem
 import dbcan.constants.pyhmmer_search_constants as P
 
 logger = logging.getLogger(__name__)
@@ -125,8 +126,15 @@ class PyHMMERProcessor(ABC):
     def _count_hmm_profiles(self) -> int:
         """Count HMM profiles once so batched and unbatched searches use the same Z."""
         if self._hmm_profile_count is None:
-            with pyhmmer.plan7.HMMFile(str(self.hmm_file)) as hmm_file_handle:
-                self._hmm_profile_count = sum(1 for _ in hmm_file_handle)
+            try:
+                with pyhmmer.plan7.HMMFile(str(self.hmm_file)) as hmm_file_handle:
+                    self._hmm_profile_count = sum(1 for _ in hmm_file_handle)
+            except (ValueError, EOFError) as exc:
+                # pyhmmer only says "format not recognized by HMMER"; say which file and what it is.
+                problem = hmm_header_problem(self.hmm_file) or (
+                    f"HMMER could not read it ({exc}); the file may be truncated"
+                )
+                raise ValueError(bad_hmm_file_message(self.hmm_file, problem)) from exc
             if self._hmm_profile_count <= 0:
                 raise ValueError(f"HMM file contains no profiles: {self.hmm_file}")
             logger.info("Using fixed HMMER Z=%s for %s", self._hmm_profile_count, self.hmm_file.name)
@@ -731,7 +739,8 @@ class PyHMMERDBCANSUBProcessor(PyHMMERProcessor):
         sub_proc.process_dbcan_sub()
         if search_error is not None:
             raise RuntimeError(
-                "dbCAN-sub HMM search failed; empty output was generated for downstream compatibility"
+                f"dbCAN-sub HMM search failed ({search_error}); "
+                "empty output was generated for downstream compatibility"
             ) from search_error
         logger.info("PyHMMERDBCANSUBProcessor.run() completed")
 

@@ -146,6 +146,11 @@ Unreleased
    ``--methods`` that an earlier run left in ``--output_dir`` (``diamond.out``, ``dbCAN_hmm_results.tsv``,
    ``dbCANsub_hmm_results.tsv``/``_raw.tsv``) with an empty table, so substrate prediction and ``dbcan_utils`` no
    longer read old dbCAN-sub hits.
+#. An HMM database file that is not an HMMER3 profile file (an S3 ``NoSuchKey`` or HTML 404 page saved by
+   ``wget``/``curl``, a gzip-compressed or truncated file) is reported with its path, size, first line, the likely
+   cause and the ``run_dbcan database`` command, instead of pyhmmer's bare ``format not recognized by HMMER``; the
+   final error of the dbCAN-sub step includes this cause. ``run_dbcan database`` refuses a downloaded ``.hmm`` that
+   does not start with ``HMMER`` (the file is reported as failed and an existing copy is kept).
 
 .. rubric:: Known issues / to test
 
