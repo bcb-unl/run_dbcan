@@ -7,6 +7,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from tqdm import tqdm
 from dbcan.configs.database_config import DBDownloaderConfig
+from dbcan.utils.hmm_file_check import hmm_header_problem
 from dbcan.constants.databases_constants import (
     COMPRESSED_DBCAN_PUL,
     DATABASES_CAZYME,
@@ -173,6 +174,14 @@ class DBDownloader:
                         continue
                     f.write(chunk)
                     bar.update(len(chunk))
+
+        # An HTTP 200 does not guarantee the file: refuse to install an HMM file that is not one
+        # (e.g. an HTML/XML error page), so a previous good copy is kept and the failure is reported.
+        if output_path.suffix == ".hmm":
+            problem = hmm_header_problem(tmp_path)
+            if problem is not None:
+                tmp_path.unlink(missing_ok=True)
+                raise ValueError(f"downloaded {output_path.name} from {url} is not an HMMER3 profile file: {problem}")
 
         # Rename temp file to final output path
         tmp_path.replace(output_path)
