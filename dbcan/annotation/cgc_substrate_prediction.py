@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 import logging
 import subprocess
@@ -11,6 +12,7 @@ import json
 import re
 import time
 from dbcan.configs.cgc_substrate_config import CGCSubstrateConfig
+import dbcan.constants.base_constants as B
 import dbcan.constants.cgc_substrate_prediction_constants as CSP
 # One parser for CGC protein query IDs (CGC.faa, PUL_blast.out), shared with the synteny plots.
 from dbcan.IO.cgc_ids import QueryID, cgc_query_id, parse_query_id, role_family, split_cgc_key  # noqa: F401
@@ -105,8 +107,15 @@ class Gene(object):
     def query_id(self) -> QueryID:
         return QueryID(self.contig, self.clusterid, self.Protein_ID, self.type, self.Protein_Fam)
 
+def _require_header(filename):
+    """A table without results has a header; an empty file is the rest of a failed step or copy."""
+    if os.path.getsize(filename) == 0:
+        raise ValueError(f"{filename} is empty: run the step that writes it again")
+
+
 class dbCAN_Out(object):
     def __init__(self, filename):
+        _require_header(filename)
         hits = open(filename).readlines()[1:]
         self.genes: List[Gene] = []
         for line in hits:
@@ -196,14 +205,18 @@ class dbSub_record(object):
 class dbSub(object):
     def __init__(self, filename, dbsub_parameters):
         self.Genes: List[dbSub_record] = []
-        if not os.path.exists(filename) or os.path.getsize(filename) == 0:
+        if not os.path.exists(filename):
             return
+        _require_header(filename)
         with open(filename) as fh:
             next(fh, None)  # skip header
             for line in fh:
+                if not line.strip():
+                    continue
                 lines = line.rstrip("\n").split("\t")
                 if len(lines) < 13:
-                    continue
+                    raise ValueError(f"{filename}: 13 columns expected, {len(lines)} found (truncated file?) in: "
+                                     f"{line.strip()[:200]}")
                 hmmevalue = float(lines[7])
                 hmmcov    = float(lines[12])
                 if hmmevalue <= dbsub_parameters.hmmevalue and hmmcov >= dbsub_parameters.hmmcov:
@@ -271,28 +284,37 @@ class dbCAN_substrate_prediction:
         self.cgcid2cgc = {}
 
     def check_input(self):
-        ok = True
+        """Raise FileNotFoundError when a required input (or DIAMOND) is missing."""
+        missing = []
         if not os.path.exists(self.input_folder):
-            logger.error(f"Input folder not found: {self.input_folder}")
-            ok = False
+            missing.append(f"output directory {self.input_folder}")
         if not os.path.exists(self.cgc_standard_out):
-            logger.error(f"CGC standard out not found: {self.cgc_standard_out}")
-            ok = False
+            missing.append(f"CGC table {self.cgc_standard_out} (run cgc_finder first)")
         if not os.path.exists(self.dbsub_out):
             logger.warning(f"dbsub output not found: {self.dbsub_out}. dbCAN-sub path will be disabled.")
             self.run_dbCAN_sub = False
         if not os.path.exists(self.overview_txt):
             logger.warning(f"Overview file not found: {self.overview_txt}")
         if not os.path.exists(self.protein_db):
-            logger.error(f"Protein fasta not found: {self.protein_db}")
-            ok = False
+            missing.append(f"protein FASTA {self.protein_db}")
         if not os.path.exists(self.PULdb_diamond):
-            logger.error(f"PUL DIAMOND DB not found: {self.PULdb_diamond}")
-            ok = False
+            missing.append(f"dbCAN-PUL DIAMOND database {self.PULdb_diamond}")
         if not os.path.exists(self.pul_excel_filename):
-            logger.error(f"PUL excel not found: {self.pul_excel_filename}")
-            ok = False
-        return ok
+            missing.append(f"dbCAN-PUL table {self.pul_excel_filename}")
+        if shutil.which("diamond") is None:
+            missing.append("the program 'diamond' on PATH")
+        if missing:
+            if not os.path.exists(self.cgc_standard_out):
+                self.remove_results()  # of an earlier run, whose CGCs are gone
+            raise FileNotFoundError("Substrate prediction cannot run, not found: " + "; ".join(missing))
+
+    def remove_results(self):
+        """Remove the tables this step writes. Those of an earlier run, or partly written ones, must
+        not be taken for the result of a failed run."""
+        for path in (self.out, self.tmp_blastp_out, os.path.join(self.input_folder, CSP.DBCAN_SUB_DETAIL_FILE),
+                     os.path.join(self.input_folder, CSP.DBCAN_PUL_HITS_FILE)):
+            if os.path.exists(path):
+                os.remove(path)
 
     def extract_seq_in_CGC(self):
         logger.info("Extracting CGC protein sequences...")
@@ -305,6 +327,16 @@ class dbCAN_substrate_prediction:
             if seqid in self.protid2gene:
                 self.seqid2seq[seqid].id = self.protid2gene[seqid].Get_CAzyID()
                 self.seqs.append(self.seqid2seq[seqid])
+        # These genes got their annotation from a search with uniInput.faa, so it has their proteins. A few
+        # may be missing because their ID was changed on the way (';' and '"' are not kept by the tables).
+        annotated = [pid for pid, gene in self.protid2gene.items() if gene.type in B.CGC_GENE_TYPE_PRIORITY]
+        lost = [pid for pid in annotated if pid not in self.seqid2seq]
+        if lost:
+            message = (f"{len(lost)} of the {len(annotated)} annotated genes in {self.cgc_standard_out} are not in "
+                       f"{self.protein_db} (e.g. {', '.join(lost[:3])})")
+            if len(lost) > (1 - B.GFF_MIN_MATCH_DEFAULT) * len(annotated):
+                raise RuntimeError(f"{message}: the files are not from the same run, or the FASTA is truncated")
+            logger.warning(f"{message}: they are left out of the dbCAN-PUL search")
 
     def do_blastp_against_dbCANPUL(self):
         logger.info(f"Running DIAMOND against PUL DB: {self.PULdb_diamond}")
@@ -312,6 +344,11 @@ class dbCAN_substrate_prediction:
             self.extract_seq_in_CGC()
         os.makedirs(self.tmp_folder, exist_ok=True)
         SeqIO.write(self.seqs, self.tmp_CAZyme_pep, 'fasta')
+        if not self.seqs:
+            # DIAMOND exits with an error on an empty query file
+            logger.info("No CGC: the DIAMOND search against dbCAN-PUL is skipped.")
+            open(self.tmp_blastp_out, 'w').close()
+            return
         threads = self.config.threads if self.config.threads and self.config.threads > 0 else (os.cpu_count() or 1)
         # --outfmt 6 with explicit fields
         outfmt_fields = ["qseqid","sseqid","pident","length","mismatch","gapopen","qstart","qend","sstart","send","evalue","bitscore","qlen","slen"]
@@ -326,12 +363,11 @@ class dbCAN_substrate_prediction:
             "--quiet"
         ]
         logger.debug(" ".join(cmd))
-        try:
-            subprocess.run(cmd, check=True)
-        except subprocess.CalledProcessError as e:
-            logger.error(f"DIAMOND failed: {e}")
-            # write empty output file
-            open(self.tmp_blastp_out, 'w').close()
+        result = subprocess.run(cmd, check=False, stderr=subprocess.PIPE, text=True)
+        if result.returncode != 0:
+            # an empty result would look like "no homologous PUL"
+            raise RuntimeError(f"The DIAMOND search of the CGC proteins against {self.PULdb_diamond} failed "
+                               f"(exit {result.returncode}): {(result.stderr or '').strip()}")
 
     def read_dbCAN_PUL(self):
         logger.info(f"Reading PUL excel: {self.pul_excel_filename}")
@@ -431,9 +467,6 @@ class dbCAN_substrate_prediction:
         if not os.path.exists(self.tmp_blastp_out) or os.path.getsize(self.tmp_blastp_out) == 0:
             logger.warning(f"BLASTP output empty: {self.tmp_blastp_out}")
             os.makedirs(os.path.join(self.input_folder, "synteny_pdf"), exist_ok=True)
-            with open(self.out, 'w') as f:
-                f.write("#cgcid\tPULID\tdbCAN-PUL substrate\tbitscore\tsignature pairs\tdbCAN-sub substrate\tdbCAN-sub substrate score\n")
-            # write empty output file
             self.hitdict = {}
             self.queryCGC2scores = {}
             self.queryCGC2pulids = {}
@@ -643,26 +676,25 @@ class PULhit(object):
 
 def cgc_substrate_prediction(config: CGCSubstrateConfig):
     sp = dbCAN_substrate_prediction(config)
-    if not sp.check_input():
-        # write empty result and return
-        os.makedirs(config.output_dir, exist_ok=True)
-        out = os.path.join(config.output_dir, CSP.CGC_SUB_PREDICTION_FILE)
-        with open(out, 'w') as f:
-            f.write("#cgcid\tPULID\tdbCAN-PUL substrate\tbitscore\tsignature pairs\tdbCAN-sub substrate\tdbCAN-sub substrate score\n")
-        logger.error("Required input missing. Wrote empty substrate prediction file.")
-        return
-    t0 = time.time()
-    sp.substrate_predict()
-    t1 = time.time()
-    logger.info(f"Substrate prediction done! {t1 - t0:.2f}s")
-    sp.result_print_to_file()
-    if sp.odbcan_sub:
-        if sp.run_dbCAN_sub:
-            sp.dbcan_sub_intermediate_file()
-        else:
-            logger.warning("--odbcan_sub: no dbCAN-sub results in the output directory; nothing to export.")
-    if sp.odbcanpul:
-        sp.dbcan_pul_hits_file()
+    sp.check_input()
+    sp.remove_results()
+    try:
+        t0 = time.time()
+        sp.substrate_predict()
+        t1 = time.time()
+        logger.info(f"Substrate prediction done! {t1 - t0:.2f}s")
+        sp.result_print_to_file()
+        if sp.odbcan_sub:
+            if sp.run_dbCAN_sub:
+                sp.dbcan_sub_intermediate_file()
+            else:
+                logger.warning("--odbcan_sub: no dbCAN-sub results in the output directory; nothing to export.")
+        if sp.odbcanpul:
+            sp.dbcan_pul_hits_file()
+    except BaseException:
+        sp.remove_results()
+        raise
+
 def parse_extra_pairs(extra_pair_type: Optional[str], extra_pair_type_num: Optional[str]):
     """-ept / -eptn: signature pair types (e.g. 'TC-TC,STP-STP') and their minimum counts ('1,2').
 

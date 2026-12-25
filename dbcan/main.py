@@ -379,10 +379,12 @@ def easy_cgc_cmd(ctx, log_level, log_file, verbose, **kwargs):
         "verbose": verbose,
     }
     _imply_fungi_from_taxon_profile(ctx, merged)
+    from dbcan.core import remove_old_cgc_results
     try:
         # step 1: CAZyme annotation
         click.echo("step 1/3  CAZyme annotation...")
         _invoke_subset(ctx, cazyme_annotation_cmd, merged)
+        remove_old_cgc_results(merged['output_dir'])
         # step 2: GFF processing
         click.echo("step 2/3  GFF processing...")
         _invoke_subset(ctx, gff_process_cmd, merged)
@@ -427,10 +429,12 @@ def easy_substrate_cmd(ctx, log_level, log_file, verbose, **kwargs):
         "verbose": verbose,
     }
     _imply_fungi_from_taxon_profile(ctx, merged)
+    from dbcan.core import remove_old_cgc_results
     try:
         # step 1: CAZyme annotation
         click.echo("step 1/4  CAZyme annotation...")
         _invoke_subset(ctx, cazyme_annotation_cmd, merged)
+        remove_old_cgc_results(merged['output_dir'])
 
         # step 2: GFF processing
         click.echo("step 2/4  GFF processing...")

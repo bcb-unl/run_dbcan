@@ -29,7 +29,8 @@ It only reads files of earlier steps and re-runs nothing:
    * - ``<db_dir>/PUL.dmnd``, ``dbCAN-PUL.xlsx`` (required), ``dbCAN-PUL/`` (synteny plots)
      - ``CGC.faa``, ``PUL_blast.out`` (DIAMOND queries and hits)
 
-A missing required file is logged as an error and ``substrate_prediction.tsv`` is written with its header only.
+A missing required file or a failed DIAMOND search ends the command with an error (non-zero exit) and without
+``substrate_prediction.tsv``. A header-only table means that no CGC has a prediction.
 
 .. note::
 

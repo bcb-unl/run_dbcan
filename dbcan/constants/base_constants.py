@@ -122,6 +122,9 @@ EUK_WARN_SHORT_FRACTION = 0.30
 
 GFF_CGC_SIG_FILE = "total_cgc_info.tsv"
 GFF_TEMP_SUFFIX = ".temp"
+# A result table is written under this extra suffix and renamed when complete, so that a killed run
+# does not leave a cut table under the final name
+PARTIAL_SUFFIX = ".partial"
 
 # Column names and indices
 GFF_PROTEIN_ID_COL = "protein_id"

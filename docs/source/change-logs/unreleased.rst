@@ -162,6 +162,34 @@ Unreleased
    empty table was written, the hits were deleted and the command exited with 0, so the run looked like "no
    CAZymes". The unfiltered hits are now kept (``*.raw.tsv``, named in the error message) until the next run
    overwrites them.
+#. ``gff_process``, ``cgc_finder``, ``Pfam_null_cgc`` and ``substrate_prediction`` (also inside ``easy_CGC`` and
+   ``easy_substrate``) fail with a non-zero exit instead of giving a result that looks like "no CGC" or "no
+   homologous PUL" when
+
+   - a signature table (TC, TF, STP, sulfatase, peptidase), ``overview.tsv``, ``total_cgc_info.tsv`` or the Pfam
+     table cannot be read or written. Before, the annotations in it were left out;
+   - ``overview.tsv`` or a database file is missing: ``gff_process`` stops before the signature searches;
+   - ``overview.tsv`` is not from the proteins of ``uniInput.faa``. An interrupted ``CAZyme_annotation`` in a used
+     folder leaves the overview of the earlier run;
+   - ``uniInput.gff`` is empty, truncated or was left by an earlier prok/meta run with other sequences;
+   - none of the CAZymes has a gene in ``cgc.gff`` (``--gff_min_match 0`` turns this off). Some CAZymes without a gene
+     in ``--input_gff`` give a warning;
+   - a line of ``cgc.gff`` cannot be written (before, the gene was left out), or ``cgc.gff`` was not written by
+     ``gff_process``;
+   - the DIAMOND search against dbCAN-PUL fails, a required input of ``substrate_prediction`` is missing,
+     ``dbCANsub_hmm_results.tsv`` is truncated, or more than 10% of the annotated CGC genes are not in
+     ``uniInput.faa``. Before,
+     ``substrate_prediction.tsv`` was empty or lacked these predictions.
+
+   A step that fails while it runs leaves none of its result tables, neither partly written ones nor those of an
+   earlier run in the same folder. A step that cannot start (wrong option, missing database, GFF that does not match)
+   keeps the earlier results. ``cgc.gff`` and ``cgc_standard_out.tsv`` get their name when they are complete, so a
+   killed run leaves no cut table. ``easy_CGC`` and ``easy_substrate`` remove the CGC and substrate tables of an
+   earlier run after step 1. Runs without signature hits, CGCs or homologous PULs succeed as before.
+#. ``gff_process`` warns when no protein is supported by two or more tools (e.g. ``--methods hmm`` alone): there can be
+   no CGC then.
+#. ``gff_process`` refuses ``<output_dir>/cgc.gff`` as ``--input_gff``: this is the file it writes, and the input was
+   overwritten.
 
 .. rubric:: Performance
 

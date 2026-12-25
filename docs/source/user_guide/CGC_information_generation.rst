@@ -149,7 +149,8 @@ logged::
 If fewer than ``--gff_min_match`` (default ``0.9``) of the protein-coding genes match, the command **stops** and
 names unmatched genes, the IDs it tried and the ``--gff_type`` that fits the file best. ``easy_CGC`` and
 ``easy_substrate`` in protein mode run this check before step 1, so a wrong GFF fails in seconds.
-``--gff_min_match 0`` disables the stop. The check is skipped for the pyrodigal ``uniInput.gff``.
+``--gff_min_match 0`` disables the stop. For the pyrodigal ``uniInput.gff`` only the first
+10,000 genes are looked up, to find a file left by an earlier run with other sequences.
 
 ``gff_resolution.tsv`` lists every gene: ``gene_id``, ``contig``, ``start``, ``end``, ``strand``, ``protein_id``,
 ``matched_by`` (``~`` = after removing a prefix/suffix), ``status`` (``matched``, ``unmatched``, ``noncoding``),

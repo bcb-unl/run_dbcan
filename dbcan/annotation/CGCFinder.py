@@ -4,6 +4,7 @@ from pathlib import Path
 import pandas as pd
 from dbcan.configs.cgcfinder_config import CGCFinderConfig
 import dbcan.constants.cgcfinder_constants as C
+from dbcan.constants.base_constants import PARTIAL_SUFFIX
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +141,11 @@ class CGCFinder:
                 return items
 
             attrs = self.df[C.ATTRIBUTES_COLUMN].astype(str).map(parse_attributes)
+            if not attrs.map(lambda d: C.CGC_ANNOTATION_ATTR in d).any():
+                # not "no CGC": gff_process gives every gene this attribute ('null' without annotation)
+                logger.error(f"No gene in {self.filename} has a {C.CGC_ANNOTATION_ATTR} attribute; "
+                             "it was not written by gff_process")
+                return False
             self.df[C.CGC_ANNOTATION_COLUMN] = attrs.map(lambda d: d.get(C.CGC_ANNOTATION_ATTR, 'null'))
             self.df[C.PROTEIN_ID_COLUMN] = attrs.map(lambda d: d.get(C.PROTEIN_ID_ATTR, ''))
             self.df = self.df[C.CGC_SELECTED_COLUMNS]
@@ -425,7 +431,10 @@ class CGCFinder:
             df_output = pd.DataFrame(rows)
 
             # write standard output with ONLY the original 8 columns
-            df_output.to_csv(output_path, sep='\t', index=False)
+            # renamed when complete: a killed run leaves no cut table under the final name
+            partial_path = output_path + PARTIAL_SUFFIX
+            df_output.to_csv(partial_path, sep='\t', index=False)
+            os.replace(partial_path, output_path)
             logger.info(f"CGC clusters have been written to {output_path}")
 
             # build summary with detailed additional gene type columns

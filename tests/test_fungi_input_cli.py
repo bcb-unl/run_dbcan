@@ -92,12 +92,16 @@ def test_gff_process_requires_gff_type_for_a_user_gff(runner, tmp_path):
 
 def test_gff_process_fails_before_searches(runner, tmp_path):
     (tmp_path / "uniInput.faa").write_text((FX / "funannotate2.faa").read_text())
-    with patch("dbcan.core.run_dbCAN_tcdb_diamond") as tc:
+    (tmp_path / "overview.tsv").write_text("Gene ID\n")
+    for name in ("TCDB.dmnd", "TF.dmnd", "STP.hmm", "sulfatlas_db.dmnd", "peptidase_db.dmnd"):
+        (tmp_path / name).write_text("")
+    with patch("dbcan.core.run_dbCAN_tcdb_diamond") as tc, \
+            patch("dbcan.core.shutil.which", return_value="diamond"):
         result = runner.invoke(cli, ["gff_process", "--output_dir", str(tmp_path), "--db_dir", str(tmp_path),
                                      "--input_gff", str(FX / "funannotate2.gff3"), "--gff_type", "BRAKER",
                                      "--gff_min_match", "0.9"])
     # BRAKER key order still finds funannotate IDs (generic fallback): the check passes, the
-    # (mocked) TC search runs and the next search fails on the empty database directory.
+    # (mocked) TC search runs and the next search fails on the empty database file.
     tc.assert_called_once()
     assert result.exit_code != 0
     assert not isinstance(result.exception, GffResolutionError)

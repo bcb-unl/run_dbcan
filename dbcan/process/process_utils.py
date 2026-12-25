@@ -330,6 +330,9 @@ def process_cgc_sig_results(tc_config, tfdiamond_config, tf_config, stp_config, 
       best hit per protein, no coordinate-based overlap handling.
     - HMM sources (STP, TF_fungi) are domain-level and were already overlap-resolved
       within their own library by the pyHMMER step.
+
+    A table that cannot be read raises RuntimeError: without it the CGC step would miss a whole
+    signature class and report fewer (or no) CGCs. A search without hits writes a header-only table.
     """
     try:
         columns = PU.CGC_SIG_RESULT_COLUMN
@@ -380,8 +383,7 @@ def process_cgc_sig_results(tc_config, tfdiamond_config, tf_config, stp_config, 
                         df = df.iloc[:, :len(columns)]
                         df.columns = columns
                     else:
-                        logger.warning(f"{name} columns missing {missing}, skip file: {fpath}")
-                        continue
+                        raise ValueError(f"columns missing: {missing}")
                 else:
                     df = df[columns]
 
@@ -414,7 +416,7 @@ def process_cgc_sig_results(tc_config, tfdiamond_config, tf_config, stp_config, 
                 frames.append(df)
                 logger.info(f"Loaded {len(df)} {name} annotations from {fpath}")
             except Exception as e:
-                logger.error(f"Error reading {name} output file: {e}", exc_info=True)
+                raise RuntimeError(f"cannot read the {name} hits in {fpath}: {e!r}") from e
 
         out_file = out_dir_path / B.GFF_CGC_SIG_FILE
         # Type (column 11) and Source keep their positions; the bit score is the last column.
@@ -446,7 +448,7 @@ def process_cgc_sig_results(tc_config, tfdiamond_config, tf_config, stp_config, 
         total_df.to_csv(out_file, index=False, sep='\t')
         logger.info(f"Saved {len(total_df)} CGC annotations to {out_file}")
     except Exception as e:
-        logger.error(f"Error processing CGC signature results: {e}", exc_info=True)
+        raise RuntimeError(f"Combining the CGC signature hits failed: {e}") from e
 
 
 def process_cgc_null_pfam_annotation(Pfam_config) -> None:
@@ -498,7 +500,7 @@ def process_cgc_null_pfam_annotation(Pfam_config) -> None:
         _write_public_results(df, pfam_hmm_output)
         logger.info(f"Processed PFAM HMM results saved to: {pfam_hmm_output} ({len(df)} rows)")
     except Exception as e:
-        logger.error(f"Error processing CGC null PFAM annotation: {e}", exc_info=True)
+        raise RuntimeError(f"Processing the Pfam hits in {pfam_hmm_output} failed: {e!r}") from e
 
 
 def extract_null_protein_ids_from_cgc(cgc_standard_out_file) -> Set[str]:
@@ -556,15 +558,9 @@ def annotate_cgc_null_with_pfam_and_gff(cgc_standard_out_file, pfam_hmm_result_f
     out_cgc_path = _to_path(output_cgc_file)
     out_gff_path = _to_path(output_gff_file)
 
-    if not pfam_path.exists():
-        logger.warning(f"PFAM HMM result file not found: {pfam_path}")
-        return
-    if not cgc_path.exists():
-        logger.warning(f"CGC standard out not found: {cgc_path}")
-        return
-    if not gff_path.exists():
-        logger.warning(f"GFF file not found: {gff_path}")
-        return
+    for path in (pfam_path, cgc_path, gff_path):
+        if not path.exists():
+            raise FileNotFoundError(f"File needed for the Pfam annotation of CGC genes not found: {path}")
 
     # build mapping: protein_id -> pfam annotation
     pfam_map: Dict[str, str] = {}
@@ -574,8 +570,7 @@ def annotate_cgc_null_with_pfam_and_gff(cgc_standard_out_file, pfam_hmm_result_f
         logger.info(f"Large file detected ({file_size_mb:.1f}MB), using chunked reading for mapping")
         for chunk in read_tsv(pfam_path, header=0, chunksize=100000):
             if not {PU.TARGET_NAME_COLUMN, PU.HMM_NAME_COLUMN}.issubset(chunk.columns):
-                logger.warning(f"PFAM result missing required columns in {pfam_path}")
-                return
+                raise ValueError(f"PFAM result missing required columns in {pfam_path}")
             for _, row in chunk.iterrows():
                 protein_id = str(row[PU.TARGET_NAME_COLUMN])
                 annot = str(row[PU.HMM_NAME_COLUMN])
@@ -583,8 +578,7 @@ def annotate_cgc_null_with_pfam_and_gff(cgc_standard_out_file, pfam_hmm_result_f
     else:
         df = read_tsv(pfam_path, header=0)
         if not {PU.TARGET_NAME_COLUMN, PU.HMM_NAME_COLUMN}.issubset(df.columns):
-            logger.warning(f"PFAM result missing required columns in {pfam_path}")
-            return
+            raise ValueError(f"PFAM result missing required columns in {pfam_path}")
         for _, row in df.iterrows():
             protein_id = str(row[PU.TARGET_NAME_COLUMN])
             annot = str(row[PU.HMM_NAME_COLUMN])

@@ -215,6 +215,47 @@ def read_fasta_ids(path: Path, clean: bool = True) -> List[str]:
     return ids
 
 
+def check_pyrodigal_gff(gff_path: Path, fasta: Path, min_match: float, n_genes: int = 10000) -> None:
+    """Raise GffResolutionError when uniInput.gff and uniInput.faa are not from the same run.
+
+    pyrodigal writes both, in the same order. Only the first ``n_genes`` genes are looked up, so the
+    FASTA of a metagenome is not read to the end.
+    """
+    from dbcan.IO.gff import _split_gff_attributes
+
+    genes: Set[str] = set()
+    with _open_text(gff_path) as fh:
+        for line in fh:
+            parts = line.rstrip("\r\n").split("\t")
+            if line.startswith("#") or len(parts) < 9:
+                continue
+            gene = _split_gff_attributes(parts[8]).get(G.GFF_ID_ATTR_PRODIGAL)
+            if gene:
+                genes.add(gene)
+                if len(genes) >= n_genes:
+                    break
+    # an ID with an escaped character (%3B) is compared in both spellings
+    wanted = {spelling: gene for gene in genes for spelling in (gene, unquote(gene))}
+    found: Set[str] = set()
+    n_proteins = 0
+    with _open_text(fasta) as fh:
+        for line in fh:
+            if line.startswith(">"):
+                n_proteins += 1
+                words = line[1:].split(None, 1)
+                gene = wanted.get(words[0]) if words else None
+                if gene:
+                    found.add(gene)
+                if len(found) == len(genes):
+                    break
+    if n_proteins and (not genes or len(found) < min_match * len(genes)):
+        raise GffResolutionError(
+            f"{gff_path} does not belong to {fasta}: {len(found)} of its first {len(genes)} genes are in the FASTA. "
+            "It was probably left by an earlier prok/meta run in this folder: for protein input pass --input_gff and "
+            "--gff_type, for a genome run CAZyme_annotation again. If the contig names contain ';', rename the contigs."
+        )
+
+
 class ProteinIndex:
     """Exact protein IDs plus unambiguous aliases (version-less accession, JGI proteinId, '|' parts)."""
 

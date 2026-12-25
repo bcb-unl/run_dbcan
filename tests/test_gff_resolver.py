@@ -93,10 +93,20 @@ def test_isoform_annotated_as_cazyme_is_preferred():
     assert [r.protein_id for r in res.rows if r.gene_id == "g75"] == ["g75.t1"]
 
 
+def _write_empty_annotation_tables(out_dir):
+    """overview.tsv and total_cgc_info.tsv of a proteome without CAZymes or signature hits."""
+    (out_dir / "overview.tsv").write_text(
+        "Gene ID\tEC#\tdbCAN_hmm\tdbCAN_sub\tDIAMOND\t#ofTools\tRecommend Results\n")
+    (out_dir / "total_cgc_info.tsv").write_text(
+        "Annotate Name\tAnnotate Length\tTarget Name\tTarget Length\ti-Evalue\tAnnotate From\tAnnotate To\t"
+        "Target From\tTarget To\tCoverage\tAnnotate File Name\tType\tSource\tBitscore\n")
+
+
 def test_ncbi_euk_parity_cgc_gff_byte_identical(tmp_path):
     """The generic GFF3 resolver writes the same cgc.gff as the NCBI_euk processor."""
     ids = read_fasta_ids(FX / "ncbi_euk.faa")
     (tmp_path / "uniInput.faa").write_text("".join(f">{i}\nM\n" for i in ids))
+    _write_empty_annotation_tables(tmp_path)
     proc = get_gff_processor(GFFConfig(output_dir=str(tmp_path), input_gff=str(FX / "ncbi_euk.gff3"),
                                        gff_type="NCBI_euk"))
     assert proc.process_gff()
@@ -114,6 +124,7 @@ def test_report_for_original_types_matches_processor_output(tmp_path, gff, faa, 
     """For prodigal/NCBI/JGI the report mirrors the unchanged processor (same protein IDs)."""
     ids = read_fasta_ids(FX / faa)
     (tmp_path / "uniInput.faa").write_text("".join(f">{i}\nM\n" for i in ids))
+    _write_empty_annotation_tables(tmp_path)
     proc = get_gff_processor(GFFConfig(output_dir=str(tmp_path), input_gff=str(FX / gff), gff_type=gff_type))
     assert proc.process_gff()
     written = sorted(l.split("\t")[8].split(";")[0].split("=", 1)[1]
@@ -234,11 +245,19 @@ def test_resolver_processor_writes_cgc_gff_and_report(tmp_path):
     assert (tmp_path / G.GFF_RESOLUTION_FILE).exists()
 
 
-def test_check_skipped_for_pyrodigal_gff(tmp_path):
+def test_quick_check_of_pyrodigal_gff(tmp_path):
     (tmp_path / "uniInput.gff").write_text("c1\tpyrodigal\tCDS\t1\t300\t.\t+\t0\tID=c1_1;\n")
-    (tmp_path / "uniInput.faa").write_text(">other\nMK\n")
     cfg = GFFConfig(output_dir=str(tmp_path), input_gff=str(tmp_path / "uniInput.gff"), gff_type="prodigal")
+    (tmp_path / "uniInput.faa").write_text(">c1_1 # 1 # 300\nMK\n>c1_2\nMK\n")
     assert check_gff_protein_match(cfg) is None
+    assert not (tmp_path / G.GFF_RESOLUTION_FILE).exists()
+    # left by an earlier prok/meta run in the same folder, or empty: all genes would be 'null' (no CGC)
+    (tmp_path / "uniInput.faa").write_text(">other\nMK\n")
+    with pytest.raises(GffResolutionError, match="earlier prok/meta run"):
+        check_gff_protein_match(cfg)
+    (tmp_path / "uniInput.gff").write_text("##gff-version 3\n")
+    with pytest.raises(GffResolutionError):
+        check_gff_protein_match(cfg)
 
 
 def test_check_runs_for_user_gff(tmp_path):
@@ -257,6 +276,7 @@ def test_check_runs_for_user_gff(tmp_path):
 def test_report_for_original_types_on_full_genomes(tmp_path, gff, faa, gff_type, matched, noncoding):
     ids = read_fasta_ids(DATA / faa)
     (tmp_path / "uniInput.faa").write_text("".join(f">{i}\nM\n" for i in ids))
+    _write_empty_annotation_tables(tmp_path)
     proc = get_gff_processor(GFFConfig(output_dir=str(tmp_path), input_gff=str(DATA / gff), gff_type=gff_type))
     assert proc.process_gff()
     written = sorted(l.split("\t")[8].split(";")[0].split("=", 1)[1]
