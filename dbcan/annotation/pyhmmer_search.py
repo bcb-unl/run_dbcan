@@ -744,7 +744,7 @@ class PyHMMERDBCANSUBProcessor(PyHMMERProcessor):
             logger.info("HMM search completed successfully")
         except Exception as e:
             search_error = e
-            logger.error(f"HMM search failed, but will still attempt to create empty dbCAN-sub results file: {e}")
+            logger.error(f"dbCAN-sub HMM step failed, but will still attempt to create empty dbCAN-sub results file: {e!r}")
             # Continue to process_dbcan_sub even if HMM search failed, 
             # so that empty file with headers can be created
         # Post-processing specific to dbCAN-sub
@@ -754,7 +754,7 @@ class PyHMMERDBCANSUBProcessor(PyHMMERProcessor):
         sub_proc.process_dbcan_sub()
         if search_error is not None:
             raise RuntimeError(
-                f"dbCAN-sub HMM search failed ({search_error}); "
+                f"dbCAN-sub HMM step failed ({search_error}); "
                 "empty output was generated for downstream compatibility"
             ) from search_error
         logger.info("PyHMMERDBCANSUBProcessor.run() completed")

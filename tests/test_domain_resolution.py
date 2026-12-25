@@ -1,17 +1,20 @@
 """Regression tests for the conflict-graph HMM domain resolution.
 
 Overlap is measured on the alignment span with the 5.2.9 arithmetic; what
-changed from 5.2.9 is that conflicts are resolved on a per-protein conflict
-graph instead of the ``keep[-1]`` chain, so the result no longer depends on row
+changed from 5.2.9 is that conflicts are resolved per protein against all kept
+hits, best evidence first, instead of the ``keep[-1]`` chain, so the result no longer depends on row
 order.
 """
 
 import itertools
+import random
 
 import pandas as pd
 
+from dbcan.process import domain_resolution
 from dbcan.process.domain_resolution import (
     DomainHit,
+    competes,
     geometric_overlap,
     resolve_domain_hits,
 )
@@ -196,3 +199,80 @@ def test_filter_overlaps_does_not_mutate_the_caller_frame():
 def test_filter_overlaps_returns_input_when_required_columns_are_missing():
     df = pd.DataFrame([{"HMM Name": "A.hmm"}])
     assert filter_overlaps(df) is df
+
+
+# ---------------------------------------------------------------------------
+# Equivalence with the conflict-graph definition
+# ---------------------------------------------------------------------------
+def _resolve_on_conflict_graph(hits, **kwargs):
+    """Reference implementation: test every pair of hits, then resolve each connected component
+    best-evidence first. Quadratic in the hits per protein, so only used as a check."""
+    neighbours = {h.index: {o.index for o in hits if o is not h and competes(h, o, **kwargs)} for h in hits}
+    kept, seen = [], set()
+    for h in hits:
+        if h.index in seen:
+            continue
+        component, stack = [], [h.index]
+        while stack:
+            node = stack.pop()
+            if node not in seen:
+                seen.add(node)
+                component.append(node)
+                stack.extend(neighbours[node])
+        accepted = set()
+        for node in sorted(component, key=lambda k: hits[k].evidence_rank):
+            if not neighbours[node] & accepted:
+                accepted.add(node)
+        kept.extend(accepted)
+    return [hits[k] for k in sorted(kept)]
+
+
+def test_resolution_equals_the_conflict_graph_on_random_proteins():
+    rng = random.Random(20261225)
+    names = ["GH5_1.hmm", "GH5_2.hmm", "GT84.hmm", "GH189.hmm", "CBM58.hmm", "GH13_36.hmm"]
+    removed = coexisting = 0
+    for _ in range(1500):
+        size = rng.choice([10, 40, 300])
+        evalues = [0.0, 1e-20, 1e-15, float("inf"), rng.random()]  # few values: many ties
+        hits = []
+        for index in range(rng.choice([1, 2, 5, 30])):
+            start = rng.randint(1, size)
+            end = start + rng.choice([0, rng.randint(0, size), -1])  # also zero-length and reversed spans
+            hits.append(hit(rng.choice(names), start, end, rng.choice(evalues), index, rng.choice(["", "", "STP"])))
+        kwargs = {
+            "overlap_ratio_threshold": rng.choice([0.5, 0.5, 0.0, 0.25, 1.0]),
+            "coexistence_pairs": rng.choice([None, {frozenset({"GT84", "GH189"}), frozenset({"GH5"})}]),
+            "cross_source_conflicts": rng.random() < 0.3,
+        }
+        expected = _resolve_on_conflict_graph(hits, **kwargs)
+        assert resolve_domain_hits(hits, **kwargs) == expected
+        removed += len(expected) < len(hits)
+        coexisting += kwargs["coexistence_pairs"] is not None
+    assert removed > 300 and coexisting > 300  # the cases do exercise both rules
+
+
+def test_filter_overlaps_reads_messy_columns_like_single_hits():
+    """Text numbers, a missing i-Evalue (ranks last) and rows without coordinates, over two proteins."""
+    df = pd.DataFrame([
+        {"HMM Name": "B.hmm", "Target Name": "p2", "Target From": "5", "Target To": "90", "i-Evalue": None},
+        {"HMM Name": "A.hmm", "Target Name": "p2", "Target From": "10", "Target To": "95", "i-Evalue": "1e-20"},
+        {"HMM Name": "C.hmm", "Target Name": "p1", "Target From": 1, "Target To": 50, "i-Evalue": "bad"},
+        {"HMM Name": "D.hmm", "Target Name": "p1", "Target From": None, "Target To": 50, "i-Evalue": 1e-90},
+    ])
+    result = filter_overlaps(df)
+    assert list(zip(result["Target Name"], result["HMM Name"])) == [("p1", "C.hmm"), ("p2", "A.hmm")]
+    assert list(result.columns) == list(df.columns)
+
+
+def test_protein_with_thousands_of_hits_is_resolved_without_comparing_all_pairs(monkeypatch):
+    """dbCAN-sub gives thousands of overlapping hits on one protein (4,351 in a gut metagenome)."""
+    calls = []
+    monkeypatch.setattr(domain_resolution, "competes", lambda *a, **k: calls.append(1) or competes(*a, **k))
+    n = 4000
+    df = pd.DataFrame({
+        "HMM Name": [f"GH5_e{i}.hmm" for i in range(n)], "Target Name": "p",
+        "Target From": [1 + i % 7 for i in range(n)], "Target To": [300 + i % 11 for i in range(n)],
+        "i-Evalue": [1e-20 * (i + 1) for i in range(n)],
+    })
+    assert list(filter_overlaps(df)["HMM Name"]) == ["GH5_e0.hmm"]
+    assert len(calls) < 2 * n

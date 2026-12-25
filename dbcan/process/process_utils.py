@@ -1,4 +1,5 @@
 import logging
+from itertools import groupby
 from pathlib import Path
 from typing import Dict, Iterable, Set, List, Optional
 import time
@@ -10,7 +11,7 @@ from Bio import SeqIO
 logger = logging.getLogger(__name__)
 import dbcan.constants.process_utils_constants as PU
 import dbcan.constants.base_constants as B
-from dbcan.process.domain_resolution import hit_from_mapping, resolve_domain_hits
+from dbcan.process.domain_resolution import hits_from_frame, resolve_domain_hits
 import dbcan.constants.diamond_constants as D
 
 
@@ -30,6 +31,14 @@ def _write_public_results(df: pd.DataFrame, out_path: Path) -> None:
     public[PU.HMMER_COLUMN_NAMES].to_csv(out_path, index=False, sep='\t')
 
 
+def _remove_temp_hits(temp_hits_file: Optional[Path]) -> None:
+    if temp_hits_file:
+        try:
+            temp_hits_file.unlink(missing_ok=True)
+        except OSError:
+            logger.debug("Failed to remove temp hits file: %s", temp_hits_file)
+
+
 def process_results(
     results: Optional[Iterable[List]],
     output_file,
@@ -39,6 +48,10 @@ def process_results(
     """Write HMMER hits to disk and filter highly-overlapping domains (per target).
 
     Accepts either an in-memory iterable of hit rows or a temporary hits TSV file.
+
+    An error is raised, never reported as "no hits": the output becomes a header-only table (so
+    that no result of an earlier run is taken for this one) and the temporary hits file, which can
+    be the product of hours of searching, is kept. It is removed after a successful run only.
     """
     out_path = _to_path(output_file)
     column_names = PU.HMMER_COLUMN_NAMES
@@ -81,6 +94,7 @@ def process_results(
         if df.empty:
             _write_public_results(df, out_path)
             logger.info(f"process_results: no hits after loading/cleaning, wrote empty file to {out_path}")
+            _remove_temp_hits(temp_hits_file)
             return
 
         # enforce numeric types
@@ -105,15 +119,17 @@ def process_results(
         _write_public_results(df_filtered, out_path)
         logger.info(f"process_results: wrote filtered results to {out_path}")
     except Exception as e:
-        logger.error(f"Error in process_results: {e}", exc_info=True)
-        # write empty as fallback, using the same public schema as a real result
-        _write_public_results(pd.DataFrame(columns=PU.HMMER_COLUMN_NAMES), out_path)
-    finally:
-        if temp_hits_file:
-            try:
-                temp_hits_file.unlink(missing_ok=True)
-            except Exception:
-                logger.debug("Failed to remove temp hits file: %s", temp_hits_file)
+        # {e!r}: a MemoryError often has no message
+        message = f"Filtering the HMM hits for {out_path.name} failed: {e!r}"
+        if temp_hits_file and temp_hits_file.exists():
+            message += f"; the unfiltered hits are kept in {temp_hits_file} (the next run overwrites this file)"
+        logger.error(message, exc_info=True)
+        try:
+            _write_public_results(pd.DataFrame(columns=PU.HMMER_COLUMN_NAMES), out_path)
+        except Exception as write_error:  # e.g. disk full: report the first error, not this one
+            logger.error(f"Could not write the empty table {out_path}: {write_error}")
+        raise RuntimeError(message) from e
+    _remove_temp_hits(temp_hits_file)
 
 
 #: Logical DomainHit field -> column name in a HMMER-style result table.
@@ -142,9 +158,9 @@ def filter_overlaps(
     other consumer.
 
     Overlap is measured on the alignment span (``Target From``-``Target To``)
-    with the 5.2.9 arithmetic.  Resolution is order-independent: hits form a conflict graph and each
-    connected component is resolved best-evidence first, so the outcome no
-    longer depends on which hit happened to be retained most recently.
+    with the 5.2.9 arithmetic.  Resolution is order-independent: hits are
+    taken best-evidence first and each is compared with all hits kept so far, so
+    the outcome does not depend on which hit happened to be retained most recently.
     """
     required = {PU.TARGET_NAME_COLUMN, PU.TARGET_FROM_COLUMN, PU.TARGET_TO_COLUMN}
     if not required.issubset(df.columns):
@@ -174,35 +190,24 @@ def filter_overlaps(
     # meaningful when the table actually carries model names.
     pairs = coexistence_pairs if (coexistence_pairs and PU.HMM_NAME_COLUMN in df.columns) else None
 
-    kept_rows: List[pd.Series] = []
     start_time = time.time()
-
-    for idx, (_, group) in enumerate(df.groupby(PU.TARGET_NAME_COLUMN, sort=False), start=1):
-        group = group.reset_index(drop=True)
-        if len(group) < 2:
-            kept_rows.extend(group.iloc[i] for i in range(len(group)))
-            continue
-        hits = [
-            hit_from_mapping(group.iloc[i], index=i, columns=_HMMER_HIT_COLUMNS)
-            for i in range(len(group))
-        ]
+    kept_positions: List[int] = []
+    # The table is sorted by target name, so the hits of one protein are adjacent.
+    for _, hits in groupby(hits_from_frame(df, _HMMER_HIT_COLUMNS), key=lambda hit: hit.target_name):
         resolved = resolve_domain_hits(
             hits,
             overlap_ratio_threshold=overlap_ratio_threshold,
             coexistence_pairs=pairs,
         )
-        kept_rows.extend(group.iloc[hit.index] for hit in resolved)
-
-        if idx % 1000 == 0:
-            logger.debug(f"filter_overlaps: processed {idx} target groups so far")
+        kept_positions.extend(hit.index for hit in resolved)
 
     elapsed = time.time() - start_time
     logger.info(
-        f"filter_overlaps: reduced {total_rows} rows to {len(kept_rows)} rows "
+        f"filter_overlaps: reduced {total_rows} rows to {len(kept_positions)} rows "
         f"across {n_targets} targets in {elapsed:.2f}s"
     )
 
-    return pd.DataFrame(kept_rows, columns=df.columns)
+    return df.iloc[kept_positions].reset_index(drop=True)
 
 
 #: CGC signature sources whose domains were already resolved per HMM library by

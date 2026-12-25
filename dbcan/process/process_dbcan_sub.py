@@ -206,6 +206,8 @@ class DBCANSUBProcessor:
                     logger.info(f"Created empty dbCAN-sub results file with headers after error -> {self.output_file_path}")
                 except Exception as write_error:
                     logger.error(f"Failed to create empty file: {write_error}", exc_info=True)
+            # The table is empty because of the error, not because nothing was found: fail the step.
+            raise RuntimeError(f"Processing the dbCAN-sub hits in {self.input_file_path} failed: {e!r}") from e
         
         # Final check: ensure output file exists
         if not self.output_file_path.exists():

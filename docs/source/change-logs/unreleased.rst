@@ -157,6 +157,19 @@ Unreleased
    a complete set older than the text file (pressed from the previous database, e.g. after replacing ``dbCAN.hmm``
    V14 with V15) is logged as a warning, because HMMER would search the old pressed profiles. run_dbcan does not
    need pressed files.
+#. An error while the hits of an HMM search are filtered and written (e.g. out of memory while overlapping domains
+   are resolved), or while substrates are added to the dbCAN-sub hits, fails the step (non-zero exit). Before, an
+   empty table was written, the hits were deleted and the command exited with 0, so the run looked like "no
+   CAZymes". The unfiltered hits are now kept (``*.raw.tsv``, named in the error message) until the next run
+   overwrites them.
+
+.. rubric:: Performance
+
+#. Overlapping domains: each hit is compared only with the hits already kept instead of with every other hit of the
+   protein. The result is the same; 285,333 dbCAN-sub hits of 30,000 gut metagenome proteins take 0.8 s instead of
+   160 s.
+#. ``cgc_finder`` leaves out contigs with fewer than two signature genes before clustering. The CGCs are
+   the same; 305,603 synthetic genes on 30,000 contigs take 2.8 s instead of 18 s.
 
 .. rubric:: Known issues / to test
 
@@ -184,6 +197,11 @@ Unreleased
    ``run_dbcan database`` and are keyed by full CAZy FASTA headers, of which only about 56% match the headers of the
    current ``CAZy.dmnd``. Both tables have to be regenerated from the current CAZy data (TODO for the next database
    update).
+#. DIAMOND picks its seed search algorithm (``--algo``) from the input size, so a few hits of a protein can change
+   with the number of other proteins in the input (885,228 gut metagenome proteins against CAZyDB: 200 of about 33,000
+   proteins with a hit differ between the two algorithms). Fixing the algorithm was tested and not adopted: the
+   one used for genomes needs 10.6 GB instead of 7.4 GB at this size and is slower, and the other one takes three
+   times as long for a genome.
 
 .. rubric:: From the dev-dbcan branch
 
@@ -194,8 +212,9 @@ Unreleased
    The expression plot commands exit with status 1 when nothing can be drawn;
    ``CGC_expression_heatmap`` writes ``<expression-dir>/plots/CGC_expression_heatmap.pdf`` by default; gene
    colours follow the CGC figure palette.
-#. Overlapping pyHMMER domains (dbCAN, dbCAN-sub, TF, STP, Pfam) are resolved per protein on a conflict graph, best
-   i-Evalue first, with the 5.2.9 alignment-span overlap rule; the result no longer depends on row order. 5.2.9
+#. Overlapping pyHMMER domains (dbCAN, dbCAN-sub, TF, STP, Pfam) are resolved per protein, best i-Evalue first (a
+   domain is kept unless it conflicts with one already kept), with the 5.2.9 alignment-span overlap rule; the result
+   no longer depends on row order. 5.2.9
    compared each domain only with the last one kept and could lose one, e.g. the N-terminal Pkinase half of
    *Xylona heveae* KZF26007.1 (``STP_hmm_results.tsv``: 593 instead of 592 rows); see
    :ref:`overlapping-domains`. The Pfam table of the CGC steps is no longer filtered a second time (no effect on the

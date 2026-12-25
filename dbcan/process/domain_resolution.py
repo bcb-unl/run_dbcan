@@ -13,7 +13,8 @@ Two concepts are kept apart here:
     overlapping models to be reported together, and hits from different
     annotation sources never compete.
 
-Conflicts are resolved on a per-protein conflict graph, best i-Evalue first.
+Conflicts are resolved per protein, best i-Evalue first: a hit is kept unless it
+conflicts with a hit that is already kept.
 5.2.9 compared each hit only with the most recently kept one, so a domain split
 by an insertion (e.g. a protein kinase with two Pkinase halves around an
 insert) could lose a half that conflicts with nothing that is finally kept,
@@ -24,7 +25,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Set, Tuple
+from itertools import repeat
+from typing import Iterable, Iterator, List, Optional, Set, Tuple
 
 #: Default fraction of the shorter domain that must be covered before two hits
 #: are treated as competitors.  The historical rule is a strict ``>``: an
@@ -161,132 +163,77 @@ def competes(
 # ---------------------------------------------------------------------------
 # Resolution
 # ---------------------------------------------------------------------------
-def build_conflict_graph(
-    hits: Sequence[DomainHit],
-    overlap_ratio_threshold: float = DEFAULT_OVERLAP_RATIO_THRESHOLD,
-    coexistence_pairs: Optional[Set[frozenset]] = None,
-    cross_source_conflicts: bool = False,
-) -> List[Set[int]]:
-    """Adjacency list over hit positions; an edge means "true competitors"."""
-    n = len(hits)
-    adjacency: List[Set[int]] = [set() for _ in range(n)]
-    if n < 2:
-        return adjacency
-
-    # Hits whose spans do not overlap cannot conflict, so a sweep over
-    # ali_from only tests nearby pairs instead of all n^2 of them.
-    order = sorted(range(n), key=lambda k: (hits[k].ali_from, hits[k].ali_to, k))
-    for pos, i in enumerate(order):
-        for j in order[pos + 1:]:
-            if hits[j].ali_from > hits[i].ali_to:
-                break
-            if competes(
-                hits[i],
-                hits[j],
-                overlap_ratio_threshold=overlap_ratio_threshold,
-                coexistence_pairs=coexistence_pairs,
-                cross_source_conflicts=cross_source_conflicts,
-            ):
-                adjacency[i].add(j)
-                adjacency[j].add(i)
-    return adjacency
-
-
-def _connected_components(adjacency: Sequence[Set[int]]) -> List[List[int]]:
-    seen = [False] * len(adjacency)
-    components: List[List[int]] = []
-    for start in range(len(adjacency)):
-        if seen[start]:
-            continue
-        stack = [start]
-        seen[start] = True
-        component = []
-        while stack:
-            node = stack.pop()
-            component.append(node)
-            for neighbour in adjacency[node]:
-                if not seen[neighbour]:
-                    seen[neighbour] = True
-                    stack.append(neighbour)
-        components.append(component)
-    return components
-
-
 def resolve_domain_hits(
-    hits: Sequence[DomainHit],
+    hits: Iterable[DomainHit],
     overlap_ratio_threshold: float = DEFAULT_OVERLAP_RATIO_THRESHOLD,
     coexistence_pairs: Optional[Set[frozenset]] = None,
     cross_source_conflicts: bool = False,
 ) -> List[DomainHit]:
     """Resolve one target protein's domain architecture.
 
-    Each hit is a node; an edge marks two hits as true competitors.  Every
-    connected component is then resolved by walking its members best-evidence
-    first and keeping a hit whenever it does not conflict with something
-    already kept.  That keeps a non-conflicting third hit that the old
-    ``keep[-1]`` chain could drop or spare purely by row order, and the result
-    depends only on the evidence ranking, never on input order.
+    Hits are walked best-evidence first and a hit is kept whenever it does not
+    compete with something already kept.  That keeps a non-conflicting third hit
+    that the old ``keep[-1]`` chain could drop or spare purely by row order, and
+    the result depends only on the evidence ranking, never on input order.
+
+    Each hit is compared only with the kept hits.  A protein can have thousands
+    of dbCAN-sub hits but keeps a few, so comparing every pair of hits (to build
+    a conflict graph) would give the same result hundreds of times more slowly.
 
     Returned hits are ordered by their original ``index``.
     """
-    hits = list(hits)
-    if len(hits) < 2:
-        return hits
-
-    adjacency = build_conflict_graph(
-        hits,
-        overlap_ratio_threshold=overlap_ratio_threshold,
-        coexistence_pairs=coexistence_pairs,
-        cross_source_conflicts=cross_source_conflicts,
-    )
-
-    kept: List[int] = []
-    for component in _connected_components(adjacency):
-        if len(component) == 1:
-            kept.append(component[0])
-            continue
-        accepted: List[int] = []
-        for node in sorted(component, key=lambda k: hits[k].evidence_rank):
-            if any(other in adjacency[node] for other in accepted):
-                continue
-            accepted.append(node)
-        kept.extend(accepted)
-
-    kept.sort(key=lambda k: hits[k].index)
-    return [hits[k] for k in kept]
+    kept: List[DomainHit] = []
+    for hit in sorted(hits, key=lambda h: h.evidence_rank):
+        if not any(
+            competes(
+                hit,
+                other,
+                overlap_ratio_threshold=overlap_ratio_threshold,
+                coexistence_pairs=coexistence_pairs,
+                cross_source_conflicts=cross_source_conflicts,
+            )
+            for other in kept
+        ):
+            kept.append(hit)
+    kept.sort(key=lambda h: h.index)
+    return kept
 
 
-def hit_from_mapping(row, index: int = 0, source: str = "", columns=None) -> DomainHit:
-    """Build a :class:`DomainHit` from a row-like mapping (e.g. a pandas Series).
+def hits_from_frame(df, columns, source: str = "") -> Iterator[DomainHit]:
+    """Yield one :class:`DomainHit` per row of ``df``; ``index`` is the row position.
 
-    ``columns`` maps logical field names to the row's column names; missing
-    columns fall back to neutral values so partially-populated tables (the CGC
-    signature table has no ``HMM Name``, for instance) still resolve.
+    ``columns`` maps logical field names to the column names of ``df``; absent
+    columns, missing values and non-numbers fall back to neutral values.
+    Columns are iterated side by side (accessing a DataFrame row by row is slow)
+    and lazily, so a table of millions of hits is not held twice in memory.
     """
-    columns = columns or {}
+    def _column(field_name, default, convert):
+        name = columns.get(field_name, field_name)
+        if name not in df.columns:
+            return repeat(default, len(df))
+        return (default if value is None else convert(value) for value in df[name])
 
-    def _get(field_name: str, default):
-        key = columns.get(field_name, field_name)
-        try:
-            if key not in row:
-                return default
-        except TypeError:
-            return default
-        value = row[key]
-        return default if value is None else value
+    def _int(value):
+        return int(_as_float(value, 0.0))
 
-    ali_from = int(_as_float(_get("ali_from", 0), 0.0))
-    ali_to = int(_as_float(_get("ali_to", 0), 0.0))
-    return DomainHit(
-        hmm_name=str(_get("hmm_name", "")),
-        target_name=str(_get("target_name", "")),
-        source=source,
-        hmm_from=int(_as_float(_get("hmm_from", 0), 0.0)),
-        hmm_to=int(_as_float(_get("hmm_to", 0), 0.0)),
-        ali_from=ali_from,
-        ali_to=ali_to,
-        i_evalue=_as_float(_get("i_evalue", math.inf), math.inf),
-        bitscore=_as_float(_get("bitscore", 0.0), 0.0),
-        coverage=_as_float(_get("coverage", 0.0), 0.0),
-        index=index,
+    def _float(value):
+        return _as_float(value, 0.0)
+
+    rows = zip(
+        _column("hmm_name", "", str),
+        _column("target_name", "", str),
+        _column("hmm_from", 0, _int),
+        _column("hmm_to", 0, _int),
+        _column("ali_from", 0, _int),
+        _column("ali_to", 0, _int),
+        _column("i_evalue", math.inf, lambda value: _as_float(value, math.inf)),
+        _column("bitscore", 0.0, _float),
+        _column("coverage", 0.0, _float),
     )
+    for index, (hmm_name, target_name, hmm_from, hmm_to, ali_from, ali_to, i_evalue, bitscore, coverage) \
+            in enumerate(rows):
+        yield DomainHit(
+            hmm_name=hmm_name, target_name=target_name, source=source,
+            hmm_from=hmm_from, hmm_to=hmm_to, ali_from=ali_from, ali_to=ali_to,
+            i_evalue=i_evalue, bitscore=bitscore, coverage=coverage, index=index,
+        )
