@@ -201,7 +201,12 @@ class CGCFinder:
                 f"{(' (' + str(self.extend_bp) + ' bp)' ) if self.extend_mode=='bp' else ( ' (' + str(self.extend_gene_count) + ' genes)' if self.extend_mode=='gene' else '')}"
             )
 
-            for contig, contig_df in self.df.groupby(C.CONTIG_ID_COLUMN):
+            # A CGC needs two signature genes. Most contigs of a metagenome have fewer; leaving them
+            # out here avoids sorting each of them.
+            signatures = self.df.loc[self.df[C.IS_SIGNATURE_COLUMN], C.CONTIG_ID_COLUMN].value_counts()
+            candidates = self.df[self.df[C.CONTIG_ID_COLUMN].isin(signatures.index[signatures >= 2])]
+
+            for contig, contig_df in candidates.groupby(C.CONTIG_ID_COLUMN):
                 contig_df = contig_df.sort_values([C.START_COLUMN, C.END_COLUMN], kind="mergesort")
                 sig_indices = contig_df[contig_df[C.IS_SIGNATURE_COLUMN]].index.to_numpy()
 

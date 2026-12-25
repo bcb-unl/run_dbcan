@@ -55,3 +55,24 @@ def test_cgcs_found_still_written(tmp_path):
     assert CGCFinder(_config(tmp_path)).run() is True
     out = pd.read_csv(tmp_path / "cgc_standard_out.tsv", sep="\t", dtype=str)
     assert list(out["CGC#"].unique()) == ["CGC1", "CGC2"]
+
+
+def test_contigs_with_fewer_than_two_signature_genes_do_not_change_the_result(tmp_path):
+    """Such contigs are left out before clustering; IDs, order and gene rows must stay the same."""
+    def line(contig, i, annotation):
+        return (f"{contig}\t.\tCDS\t{1000 * i + 1}\t{1000 * i + 900}\t.\t+\t.\t"
+                f"protein_id={contig}_{i};CGC_annotation={annotation}\n")
+
+    cazyme, tc = "CAZyme|GH5_e1", "TC|2.A.1.1.1"
+    with_cgc = {"k10": [cazyme, tc, "null"], "k2": ["null", tc, cazyme]}
+    without = {"k1": ["null", "null"], "k11": [cazyme, "null"], "k3": [tc]}
+    tables = []
+    for name, contigs in (("some", with_cgc), ("all", {**without, **with_cgc})):
+        out = tmp_path / name
+        out.mkdir()
+        (out / "cgc.gff").write_text("".join(
+            line(c, i, a) for c, genes in contigs.items() for i, a in enumerate(genes)))
+        run_dbCAN_CGCFinder(_config(out))
+        tables.append([(out / f).read_text() for f in ("cgc_standard_out.tsv", "cgc_standard_out_summary.tsv")])
+    assert tables[0] == tables[1]
+    assert "CGC2" in tables[0][0]
